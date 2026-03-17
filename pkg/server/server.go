@@ -78,6 +78,12 @@ func (s *UDPServer) handleQuery(data []byte, source *net.UDPAddr) error {
 		})
 	}
 
+	// RCODE: 0 (no error) for standard query, 4 (not implemented) otherwise
+	var rcode byte
+	if reqHeader.OPCODE != 0 {
+		rcode = 4
+	}
+
 	respHeader := dns.DNSHeader{
 		ID:      reqHeader.ID,
 		QR:      1,
@@ -87,7 +93,7 @@ func (s *UDPServer) handleQuery(data []byte, source *net.UDPAddr) error {
 		RD:      reqHeader.RD,
 		RA:      0,
 		Z:       0,
-		RCODE:   0,
+		RCODE:   rcode,
 		QDCount: uint16(len(questions)),
 		ANCount: uint16(len(answers)),
 		NSCount: 0,
