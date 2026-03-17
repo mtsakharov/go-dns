@@ -66,6 +66,18 @@ func (s *UDPServer) handleQuery(data []byte, source *net.UDPAddr) error {
 		offset = newOffset
 	}
 
+	// Build an answer for each question
+	var answers []dns.Answer
+	for _, q := range questions {
+		answers = append(answers, dns.Answer{
+			Name:   q.Name,
+			Type:   q.Type,
+			Class:  q.Class,
+			TTL:    60,
+			RDData: net.IPv4(8, 8, 8, 8).To4(), // placeholder IP
+		})
+	}
+
 	respHeader := dns.DNSHeader{
 		ID:      reqHeader.ID,
 		QR:      1,
@@ -77,15 +89,18 @@ func (s *UDPServer) handleQuery(data []byte, source *net.UDPAddr) error {
 		Z:       0,
 		RCODE:   0,
 		QDCount: uint16(len(questions)),
-		ANCount: 0,
+		ANCount: uint16(len(answers)),
 		NSCount: 0,
 		ARCount: 0,
 	}
 
-	// Build response: header + question section
+	// Build response: header + questions + answers
 	response := respHeader.Marshal()
 	for _, q := range questions {
 		response = append(response, q.Marshal()...)
+	}
+	for _, a := range answers {
+		response = append(response, a.Marshal()...)
 	}
 
 	_, err = s.conn.WriteToUDP(response, source)
@@ -93,8 +108,8 @@ func (s *UDPServer) handleQuery(data []byte, source *net.UDPAddr) error {
 		return fmt.Errorf("sending response: %w", err)
 	}
 
-	log.Printf("Sent response to %s (ID: %d, questions: %d)",
-		source, respHeader.ID, len(questions))
+	log.Printf("Sent response to %s (ID: %d, questions: %d, answers: %d)",
+		source, respHeader.ID, len(questions), len(answers))
 
 	return nil
 }
