@@ -9,12 +9,13 @@ import (
 )
 
 type UDPServer struct {
-	addr string
-	conn *net.UDPConn
+	addr     string
+	resolver string
+	conn     *net.UDPConn
 }
 
-func New(addr string) *UDPServer {
-	return &UDPServer{addr: addr}
+func New(addr, resolver string) *UDPServer {
+	return &UDPServer{addr: addr, resolver: resolver}
 }
 
 func (s *UDPServer) Start() error {
@@ -29,7 +30,7 @@ func (s *UDPServer) Start() error {
 	}
 	defer s.conn.Close()
 
-	log.Printf("DNS server listening on %s", s.addr)
+	log.Printf("DNS server listening on %s (resolver: %s)", s.addr, s.resolver)
 
 	buf := make([]byte, 512)
 	for {
@@ -54,7 +55,7 @@ func (s *UDPServer) handleQuery(data []byte, source *net.UDPAddr) error {
 		return fmt.Errorf("parsing header: %w", err)
 	}
 
-	// Parse questions from the request (they start right after the 12-byte header)
+	// Parse questions from request
 	var questions []dns.Question
 	offset := dns.HeaderSize
 	for i := 0; i < int(reqHeader.QDCount); i++ {
@@ -66,26 +67,40 @@ func (s *UDPServer) handleQuery(data []byte, source *net.UDPAddr) error {
 		offset = newOffset
 	}
 
-	// Build an answer for each question
 	var answers []dns.Answer
-	for _, q := range questions {
-		answers = append(answers, dns.Answer{
-			Name:   q.Name,
-			Type:   q.Type,
-			Class:  q.Class,
-			TTL:    60,
-			RDData: net.IPv4(8, 8, 8, 8).To4(), // placeholder IP
-		})
+
+	if s.resolver != "" {
+		// Forward each question individually to the resolver
+		// (resolver won't respond if there are multiple questions)
+		for _, q := range questions {
+			fwdAnswers, err := s.forward(reqHeader, q)
+			if err != nil {
+				log.Printf("Forward failed for %s: %v", q.Name, err)
+				continue
+			}
+			answers = append(answers, fwdAnswers...)
+		}
+	} else {
+		// No resolver — respond with placeholder (previous stages)
+		for _, q := range questions {
+			answers = append(answers, dns.Answer{
+				Name:   q.Name,
+				Type:   q.Type,
+				Class:  q.Class,
+				TTL:    60,
+				RDData: net.IPv4(8, 8, 8, 8).To4(),
+			})
+		}
 	}
 
-	// RCODE: 0 (no error) for standard query, 4 (not implemented) otherwise
+	// RCODE: 0 if standard query, 4 otherwise
 	var rcode byte
 	if reqHeader.OPCODE != 0 {
 		rcode = 4
 	}
 
 	respHeader := dns.DNSHeader{
-		ID:      reqHeader.ID,
+		ID:      reqHeader.ID, // mimic original tester ID
 		QR:      1,
 		OPCODE:  reqHeader.OPCODE,
 		AA:      0,
@@ -118,4 +133,80 @@ func (s *UDPServer) handleQuery(data []byte, source *net.UDPAddr) error {
 		source, respHeader.ID, len(questions), len(answers))
 
 	return nil
+}
+
+// forward sends a single question to the upstream resolver and parses the answers.
+func (s *UDPServer) forward(origHeader dns.DNSHeader, q dns.Question) ([]dns.Answer, error) {
+	resolverAddr, err := net.ResolveUDPAddr("udp", s.resolver)
+	if err != nil {
+		return nil, fmt.Errorf("resolving resolver address: %w", err)
+	}
+
+	conn, err := net.DialUDP("udp", nil, resolverAddr)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to resolver: %w", err)
+	}
+	defer conn.Close()
+
+	// Build a single-question query packet
+	fwdHeader := dns.DNSHeader{
+		ID:      origHeader.ID,
+		QR:      0, // query
+		OPCODE:  origHeader.OPCODE,
+		AA:      0,
+		TC:      0,
+		RD:      origHeader.RD,
+		RA:      0,
+		Z:       0,
+		RCODE:   0,
+		QDCount: 1,
+		ANCount: 0,
+		NSCount: 0,
+		ARCount: 0,
+	}
+
+	packet := fwdHeader.Marshal()
+	packet = append(packet, q.Marshal()...)
+
+	_, err = conn.Write(packet)
+	if err != nil {
+		return nil, fmt.Errorf("sending to resolver: %w", err)
+	}
+
+	// Read response
+	buf := make([]byte, 512)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return nil, fmt.Errorf("reading from resolver: %w", err)
+	}
+	buf = buf[:n]
+
+	// Parse response header
+	respHeader, err := dns.ParseHeader(buf)
+	if err != nil {
+		return nil, fmt.Errorf("parsing resolver response header: %w", err)
+	}
+
+	// Skip past questions in the response
+	offset := dns.HeaderSize
+	for i := 0; i < int(respHeader.QDCount); i++ {
+		_, newOffset, err := dns.ParseQuestion(buf, offset)
+		if err != nil {
+			return nil, fmt.Errorf("parsing resolver response question %d: %w", i, err)
+		}
+		offset = newOffset
+	}
+
+	// Parse answers
+	var answers []dns.Answer
+	for i := 0; i < int(respHeader.ANCount); i++ {
+		a, newOffset, err := dns.ParseAnswer(buf, offset)
+		if err != nil {
+			return nil, fmt.Errorf("parsing resolver response answer %d: %w", i, err)
+		}
+		answers = append(answers, a)
+		offset = newOffset
+	}
+
+	return answers, nil
 }
