@@ -76,7 +76,7 @@ func (s *UDPServer) handleQuery(data []byte, source *net.UDPAddr) error {
 		RA:      0,
 		Z:       0,
 		RCODE:   0,
-		QDCount: 0,
+		QDCount: uint16(len(questions)),
 		ANCount: 0,
 		NSCount: 0,
 		ARCount: 0,
