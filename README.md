@@ -1,36 +1,130 @@
-[![progress-banner](https://backend.codecrafters.io/progress/dns-server/e0fc1324-6d5b-40e7-8ae9-c4ba1b40d782)](https://app.codecrafters.io/users/codecrafters-bot?r=2qF)
+# DNS Server
 
-This is a starting point for Go solutions to the
-["Build Your Own DNS server" Challenge](https://app.codecrafters.io/courses/dns-server/overview).
+A DNS server built from scratch in Go, capable of parsing and creating DNS packets, responding to DNS queries, and forwarding requests to upstream resolvers.
 
-In this challenge, you'll build a DNS server that's capable of parsing and
-creating DNS packets, responding to DNS queries, handling various record types
-and doing recursive resolve. Along the way we'll learn about the DNS protocol,
-DNS packet format, root servers, authoritative servers, forwarding servers,
-various record types (A, AAAA, CNAME, etc) and more.
+Built as part of the [CodeCrafters "Build Your Own DNS Server" Challenge](https://app.codecrafters.io/courses/dns-server/overview).
 
-**Note**: If you're viewing this repo on GitHub, head over to
-[codecrafters.io](https://codecrafters.io) to try the challenge.
+## Features
 
-# Passing the first stage
+- Full DNS header parsing and serialization (RFC 1035 Section 4.1.1)
+- Question section encoding/decoding with label compression support (RFC 1035 Section 4.1.4)
+- Answer section (resource records) for A record responses
+- Forwarding mode — proxies queries to an upstream resolver
+- Multi-question splitting — resolvers that only accept single-question packets are handled transparently
+- RCODE logic — returns `Not Implemented (4)` for non-standard opcodes
 
-The entry point for your `your_program.sh` implementation is in `app/main.go`.
-Study and uncomment the relevant code, and push your changes to pass the first
-stage:
+## Project Structure
 
-```sh
-git commit -am "pass 1st stage" # any msg
-git push origin master
+```
+dns-server/
+├── main.go                     # Entrypoint, CLI flag parsing
+├── go.mod
+├── pkg/
+│   ├── dns/
+│   │   ├── header.go           # DNSHeader struct, Marshal, ParseHeader
+│   │   ├── header_test.go
+│   │   ├── question.go         # Question struct, EncodeName, DecodeName (with compression)
+│   │   ├── question_test.go
+│   │   ├── answer.go           # Answer (resource record) struct, Marshal, ParseAnswer
+│   │   └── answer_test.go
+│   └── server/
+│       └── server.go           # UDP server, query handling, forwarding logic
 ```
 
-Time to move on to the next stage!
+## DNS Packet Layout
 
-# Stage 2 & beyond
+A DNS message consists of the following sections, sent over UDP on port 53 (or 2053 for this project):
 
-Note: This section is for stages 2 and beyond.
+```
++---------------------+
+| Header (12 bytes)   |
++---------------------+
+| Question Section    |
++---------------------+
+| Answer Section      |
++---------------------+
+| Authority Section   |  (not implemented)
++---------------------+
+| Additional Section  |  (not implemented)
++---------------------+
+```
 
-1. Ensure you have `go (1.26)` installed locally
-1. Run `./your_program.sh` to run your program, which is implemented in
-   `app/main.go`.
-1. Commit your changes and run `git push origin master` to submit your solution
-   to CodeCrafters. Test output will be streamed to your terminal.
+### Header (12 bytes)
+
+```
+  0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15
++--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+|                      ID                         |
++--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+|QR|   OPCODE  |AA|TC|RD|RA|   Z    |   RCODE    |
++--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+|                    QDCOUNT                      |
++--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+|                    ANCOUNT                      |
++--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+|                    NSCOUNT                      |
++--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+|                    ARCOUNT                      |
++--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+```
+
+### Domain Name Encoding
+
+Domain names are encoded as a sequence of labels. Each label is prefixed with its length byte, and the sequence is terminated by a null byte:
+
+```
+google.com → 0x06 g o o g l e 0x03 c o m 0x00
+```
+
+Compressed labels use a 2-byte pointer (top 2 bits = `11`) referencing an earlier position in the packet.
+
+### Record Types
+
+| Type  | Value | Description          | RFC Reference |
+|-------|-------|----------------------|---------------|
+| A     | 1     | IPv4 host address    | [RFC 1035 §3.2.2](https://www.rfc-editor.org/rfc/rfc1035#section-3.2.2) |
+| NS    | 2     | Authoritative name server | [RFC 1035 §3.2.2](https://www.rfc-editor.org/rfc/rfc1035#section-3.2.2) |
+| CNAME | 5     | Canonical name alias | [RFC 1035 §3.2.2](https://www.rfc-editor.org/rfc/rfc1035#section-3.2.2) |
+| SOA   | 6     | Start of authority   | [RFC 1035 §3.2.2](https://www.rfc-editor.org/rfc/rfc1035#section-3.2.2) |
+| MX    | 15    | Mail exchange        | [RFC 1035 §3.2.2](https://www.rfc-editor.org/rfc/rfc1035#section-3.2.2) |
+| AAAA  | 28    | IPv6 host address    | [RFC 3596](https://www.rfc-editor.org/rfc/rfc3596) |
+
+## Usage
+
+### Direct mode (responds with placeholder answers)
+
+```sh
+go run main.go
+```
+
+### Forwarding mode (proxies to upstream resolver)
+
+```sh
+go run main.go --resolver 8.8.8.8:53
+```
+
+### Testing with dig
+
+```sh
+# Single query
+dig @127.0.0.1 -p 2053 google.com
+
+# Verify response
+dig @127.0.0.1 -p 2053 codecrafters.io A
+```
+
+## Running Tests
+
+```sh
+go test ./... -v
+```
+
+## References
+
+- [RFC 1035 — Domain Names: Implementation and Specification](https://www.rfc-editor.org/rfc/rfc1035)
+   - [§3.2.2 — TYPE values](https://www.rfc-editor.org/rfc/rfc1035#section-3.2.2)
+   - [§4.1.1 — Header section format](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.1)
+   - [§4.1.2 — Question section format](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.2)
+   - [§4.1.3 — Resource record format](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.3)
+   - [§4.1.4 — Message compression](https://www.rfc-editor.org/rfc/rfc1035#section-4.1.4)
+- [RFC 3596 — DNS Extensions for IPv6](https://www.rfc-editor.org/rfc/rfc3596)
